@@ -8,7 +8,7 @@ import { useAuth } from '../auth'
 import { useI18n } from '../i18n'
 import { useSite } from '../site'
 import { Status, Title, UploadProgress, useAsync } from '../components'
-import { Cover, OrderReward, Reward, RewardView } from './Exchange'
+import { Cover, OrderReward, Reward, RewardFile, rewardFiles, RewardView } from './Exchange'
 
 interface Item {
   id: number; name: string; image?: string | null; description?: string | null; score: number; unlimited: boolean; stock: number
@@ -238,6 +238,8 @@ function useUpload() {
   return { upload, busy, progress, err, setErr }
 }
 
+const MAX_FILES = 20
+
 function ItemDialog({ item, onClose, onSaved }: { item: Item | null; onClose: () => void; onSaved: () => void }) {
   const { t } = useI18n()
   const [name, setName] = useState(item?.name ?? '')
@@ -247,12 +249,26 @@ function ItemDialog({ item, onClose, onSaved }: { item: Item | null; onClose: ()
   const [description, setDescription] = useState(item?.description ?? '')
   const [image, setImage] = useState<string | null>(item?.image ?? null)
   const [text, setText] = useState(item?.reward?.text ?? '')
-  const [file, setFile] = useState<{ url: string; type: 'image' | 'video' } | null>(
-    item?.reward?.url && item.reward.type ? { url: item.reward.url, type: item.reward.type } : null)
+  const [files, setFiles] = useState<RewardFile[]>(rewardFiles(item?.reward))
+  const [uploadingIndex, setUploadingIndex] = useState<{ n: number; total: number } | null>(null)
   const [saving, setSaving] = useState(false)
   const [err, setErr] = useState('')
   const cover = useUpload()
   const content = useUpload()
+
+  // 一次可以选多个文件，按顺序一个个上传，每传完一个就加到列表末尾（不会覆盖已有的）
+  const addFiles = async (picked: File[], type: 'image' | 'video') => {
+    const room = MAX_FILES - files.length
+    if (picked.length > room) content.setErr(t('marketFilesLimit', String(MAX_FILES)))
+    const todo = picked.slice(0, Math.max(0, room))
+    for (let i = 0; i < todo.length; i++) {
+      setUploadingIndex({ n: i + 1, total: todo.length })
+      const url = await content.upload(todo[i], type === 'video' ? 'video' : 'topic')
+      if (!url) break // 失败的话 useUpload 已经显示了错误，后面的不再传
+      setFiles((list) => [...list, { type, url }])
+    }
+    setUploadingIndex(null)
+  }
 
   const save = async () => {
     setErr('')
@@ -260,11 +276,12 @@ function ItemDialog({ item, onClose, onSaved }: { item: Item | null; onClose: ()
     try {
       const body: Record<string, any> = {
         name, score, description, stock: unlimited ? -1 : stock, rewardText: text,
-        removeImage: !image, removeRewardFile: !file,
+        removeImage: !image,
+        // 整个文件列表一起提交（后端以它为准，空列表 = 去掉所有文件）
+        rewardFiles: JSON.stringify(files),
       }
       if (item) body.id = item.id
       if (image && image !== item?.image) body.image = image
-      if (file && file.url !== item?.reward?.url) { body.rewardUrl = file.url; body.rewardType = file.type }
       // 后端按表单参数接收（不是 JSON）
       const form = new FormData()
       Object.entries(body).forEach(([k, v]) => form.append(k, String(v)))
@@ -302,23 +319,30 @@ function ItemDialog({ item, onClose, onSaved }: { item: Item | null; onClose: ()
           <Box>
             <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>{t('marketContent')}</Typography>
             <TextField label={t('marketContentText')} value={text} onChange={(e) => setText(e.target.value)} multiline minRows={3} fullWidth slotProps={{ htmlInput: { maxLength: 5000 } }} />
-            {file && (
-              <Box sx={{ mt: 1 }}>
-                {file.type === 'video'
-                  ? <Box component="video" src={file.url} controls sx={{ maxWidth: '100%', maxHeight: 200 }} />
-                  : <Box component="img" src={file.url} alt="" sx={{ maxWidth: '100%', maxHeight: 200, display: 'block' }} />}
-              </Box>
+            {files.length > 0 && (
+              <Stack spacing={1} sx={{ mt: 1 }}>
+                {files.map((f, i) => (
+                  <Stack key={f.url + i} direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+                    {f.type === 'video'
+                      ? <Box component="video" src={f.url} controls preload="metadata" sx={{ width: 200, maxHeight: 120, bgcolor: '#000', flexShrink: 0 }} />
+                      : <Box component="img" src={f.url} alt="" sx={{ width: 120, maxHeight: 120, objectFit: 'contain', flexShrink: 0 }} />}
+                    <Typography variant="caption" color="text.secondary" sx={{ flexGrow: 1 }}>{i + 1}. {t(f.type === 'video' ? 'rewardVideo' : 'rewardImage')}</Typography>
+                    <Button size="small" color="error" disabled={content.busy} onClick={() => setFiles((list) => list.filter((_, j) => j !== i))}>{t('marketRemoveFile')}</Button>
+                  </Stack>
+                ))}
+              </Stack>
             )}
             <Stack direction="row" spacing={1} sx={{ alignItems: 'center', mt: 1, flexWrap: 'wrap', rowGap: 1 }}>
-              <Button component="label" size="small" variant="outlined" disabled={content.busy}>{t('marketUploadImage')}
-                <input hidden type="file" accept="image/*" onChange={async (e) => { const f = e.target.files?.[0]; e.target.value = ''; const u = await content.upload(f, 'topic'); if (u) setFile({ url: u, type: 'image' }) }} />
+              <Button component="label" size="small" variant="outlined" disabled={content.busy || files.length >= MAX_FILES}>{t('marketUploadImage')}
+                <input hidden type="file" accept="image/*" multiple onChange={(e) => { const fs = Array.from(e.target.files ?? []); e.target.value = ''; addFiles(fs, 'image') }} />
               </Button>
-              <Button component="label" size="small" variant="outlined" disabled={content.busy}>{t('marketUploadVideo')}
-                <input hidden type="file" accept="video/mp4" onChange={async (e) => { const f = e.target.files?.[0]; e.target.value = ''; const u = await content.upload(f, 'video'); if (u) setFile({ url: u, type: 'video' }) }} />
+              <Button component="label" size="small" variant="outlined" disabled={content.busy || files.length >= MAX_FILES}>{t('marketUploadVideo')}
+                <input hidden type="file" accept="video/mp4" multiple onChange={(e) => { const fs = Array.from(e.target.files ?? []); e.target.value = ''; addFiles(fs, 'video') }} />
               </Button>
-              {file && <Button size="small" onClick={() => setFile(null)}>{t('marketRemoveFile')}</Button>}
+              {content.busy && uploadingIndex && uploadingIndex.total > 1 && <Typography variant="caption" color="text.secondary">{uploadingIndex.n}/{uploadingIndex.total}</Typography>}
               {content.busy && <UploadProgress value={content.progress} />}
             </Stack>
+            <Typography variant="caption" color="text.secondary">{t('marketFilesHint', String(MAX_FILES))}</Typography>
             {content.err && <Alert severity="error" sx={{ mt: 1 }} onClose={() => content.setErr('')}>{content.err}</Alert>}
           </Box>
           {err && <Alert severity="error">{err}</Alert>}
