@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react'
 import {
-  Alert, Box, Button, Card, CardActions, CardContent, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent,
+  Alert, Box, Button, Card, CardActions, CardContent, Checkbox, Chip, Dialog, DialogActions, DialogContent,
   DialogTitle, FormControlLabel, Stack, Tab, Tabs, TextField, Typography,
 } from '@mui/material'
 import { api, fmtTime, uploadFiles } from '../api'
 import { useAuth } from '../auth'
 import { useI18n } from '../i18n'
 import { useSite } from '../site'
-import { Status, Title, useAsync } from '../components'
+import { Status, Title, UploadProgress, useAsync } from '../components'
 import { Cover, OrderReward, Reward, RewardView } from './Exchange'
 
 interface Item {
@@ -222,18 +222,20 @@ function MyItems({ onChanged }: { onChanged: () => void }) {
 function useUpload() {
   const site = useSite()
   const [busy, setBusy] = useState(false)
+  const [progress, setProgress] = useState(0)
   const [err, setErr] = useState('')
   const upload = async (file: File | undefined, type: 'topic' | 'video'): Promise<string | null> => {
     if (!file) return null
     setErr('')
+    setProgress(0)
     setBusy(true)
     try {
       const limit = Number(type === 'video' ? site.uploadVideoSizeLimit : site.uploadImageSizeLimit) || undefined
-      const [url] = await uploadFiles([file], type, limit)
+      const [url] = await uploadFiles([file], type, limit, setProgress)
       return url
     } catch (e: any) { setErr(e.message); return null } finally { setBusy(false) }
   }
-  return { upload, busy, err, setErr }
+  return { upload, busy, progress, err, setErr }
 }
 
 function ItemDialog({ item, onClose, onSaved }: { item: Item | null; onClose: () => void; onSaved: () => void }) {
@@ -292,7 +294,7 @@ function ItemDialog({ item, onClose, onSaved }: { item: Item | null; onClose: ()
                 <input hidden type="file" accept="image/*" onChange={async (e) => { const f = e.target.files?.[0]; e.target.value = ''; const u = await cover.upload(f, 'topic'); if (u) setImage(u) }} />
               </Button>
               {image && <Button size="small" onClick={() => setImage(null)}>{t('marketRemoveFile')}</Button>}
-              {cover.busy && <CircularProgress size={18} />}
+              {cover.busy && <UploadProgress value={cover.progress} />}
             </Stack>
             {cover.err && <Alert severity="error" sx={{ mt: 1 }} onClose={() => cover.setErr('')}>{cover.err}</Alert>}
           </Box>
@@ -315,7 +317,7 @@ function ItemDialog({ item, onClose, onSaved }: { item: Item | null; onClose: ()
                 <input hidden type="file" accept="video/mp4" onChange={async (e) => { const f = e.target.files?.[0]; e.target.value = ''; const u = await content.upload(f, 'video'); if (u) setFile({ url: u, type: 'video' }) }} />
               </Button>
               {file && <Button size="small" onClick={() => setFile(null)}>{t('marketRemoveFile')}</Button>}
-              {content.busy && <CircularProgress size={18} />}
+              {content.busy && <UploadProgress value={content.progress} />}
             </Stack>
             {content.err && <Alert severity="error" sx={{ mt: 1 }} onClose={() => content.setErr('')}>{content.err}</Alert>}
           </Box>
