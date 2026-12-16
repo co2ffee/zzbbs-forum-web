@@ -121,27 +121,40 @@ export const fmtTime = (s?: string | number) => {
 
 interface PresignedUpload { uploadUrl: string; fileUrl: string }
 
+/** 上传进度回调：0 ~ 100 */
+export type OnProgress = (percent: number) => void
+
+// 浏览器直接 PUT 到存储桶。用 XMLHttpRequest 而不是 fetch：fetch 拿不到上传进度
+export function putFile(url: string, file: File, onProgress?: OnProgress): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('PUT', url)
+    xhr.setRequestHeader('Content-Type', file.type)
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable && onProgress) onProgress(Math.min(100, Math.round((e.loaded * 100) / e.total))) }
+    xhr.onload = () => (xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new ApiError(`上传失败 (${xhr.status})`)))
+    // 浏览器直传被拦截，最常见的原因是存储桶没有允许当前站点的跨域 PUT
+    xhr.onerror = () => reject(new ApiError('上传失败，请检查网络，或联系管理员检查存储桶的跨域（CORS）设置'))
+    xhr.onabort = () => reject(new ApiError('上传已取消'))
+    xhr.send(file)
+  })
+}
+
 // 上传图片/视频/头像，type: topic | video | avatar；返回上传后的访问地址（fileUrl）。
 // 流程和原来的页面一致：POST /api/getUploadUrl 拿到预签名的上传地址 → 浏览器直接 PUT 到存储桶 → 用 fileUrl。
-// maxMB：单个文件大小上限（MB），超过直接提示，不发请求。
-export async function uploadFiles(files: File[], type: 'topic' | 'video' | 'avatar', maxMB?: number): Promise<string[]> {
+// maxMB：单个文件大小上限（MB），超过直接提示，不发请求。onProgress：总进度 0 ~ 100（多个文件按个数平均）
+export async function uploadFiles(files: File[], type: 'topic' | 'video' | 'avatar', maxMB?: number, onProgress?: OnProgress): Promise<string[]> {
   const urls: string[] = []
-  for (const file of files) {
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i]
     if (maxMB && file.size > maxMB * 1024 * 1024) throw new ApiError(`文件不能超过 ${maxMB}MB`)
     const r = await api.post<{ urls: (string | PresignedUpload)[] }>(`/api/getUploadUrl?type=${encodeURIComponent(type)}`)
     // 后端把预签名结果序列化成了 JSON 字符串放在 urls[0]
     const first = r.urls?.[0]
     const info: PresignedUpload = typeof first === 'string' ? JSON.parse(first) : (first as PresignedUpload)
     if (!info?.uploadUrl || !info?.fileUrl) throw new ApiError('获取上传地址失败')
-    let res: Response
-    try {
-      res = await fetch(info.uploadUrl, { method: 'PUT', headers: { 'Content-Type': file.type }, body: file })
-    } catch {
-      // 浏览器直传被拦截，最常见的原因是存储桶没有允许当前站点的跨域 PUT
-      throw new ApiError('上传失败，请检查网络，或联系管理员检查存储桶的跨域（CORS）设置')
-    }
-    if (!res.ok) throw new ApiError(`上传失败 (${res.status})`)
+    await putFile(info.uploadUrl, file, onProgress && ((p) => onProgress(Math.round((i * 100 + p) / files.length))))
     urls.push(info.fileUrl)
   }
+  onProgress?.(100)
   return urls
 }
