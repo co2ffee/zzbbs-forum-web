@@ -8,7 +8,12 @@ import { useAuth } from '../auth'
 import { useI18n } from '../i18n'
 import { Status, Title, useAsync } from '../components'
 
-export interface Reward { text?: string | null; type?: 'image' | 'video' | null; url?: string | null }
+export interface RewardFile { type: 'image' | 'video'; url: string }
+// files：多个文件（集市）；type/url：单个文件（官方兑换和老数据，集市也会给出第一个文件）
+export interface Reward { text?: string | null; type?: 'image' | 'video' | null; url?: string | null; files?: RewardFile[] | null }
+
+export const rewardFiles = (r?: Reward | null): RewardFile[] =>
+  r?.files?.length ? r.files : r?.url ? [{ type: r.type === 'video' ? 'video' : 'image', url: r.url }] : []
 interface Product { id: number; name: string; image?: string; description?: string; score: number; unlimited: boolean; stock: number; soldOut: boolean; delivers?: string[] }
 interface ProductsData { products: Product[]; score: number }
 interface Order { id: number; productName: string; productImage?: string; score: number; status: number; remark?: string; inTime: string; reward?: Reward | null }
@@ -34,12 +39,13 @@ export function RewardView({ reward }: { reward: Reward }) {
           <Button size="small" onClick={copy} sx={{ mt: 0.5 }}>{copied ? t('copied') : t('copy')}</Button>
         </Box>
       )}
-      {reward.url && reward.type === 'video' && <Box component="video" src={reward.url} controls sx={{ width: '100%', maxHeight: '60vh', bgcolor: '#000' }} />}
-      {reward.url && reward.type !== 'video' && (
-        <Box component="a" href={reward.url} target="_blank" rel="noopener noreferrer">
-          <Box component="img" src={reward.url} alt="" sx={{ maxWidth: '100%', maxHeight: '60vh', display: 'block' }} />
-        </Box>
-      )}
+      {rewardFiles(reward).map((f, i) => f.type === 'video'
+        ? <Box key={i} component="video" src={f.url} controls preload="metadata" sx={{ width: '100%', maxHeight: '60vh', bgcolor: '#000' }} />
+        : (
+          <Box key={i} component="a" href={f.url} target="_blank" rel="noopener noreferrer">
+            <Box component="img" src={f.url} alt="" sx={{ maxWidth: '100%', maxHeight: '60vh', display: 'block' }} />
+          </Box>
+        ))}
     </Stack>
   )
 }
