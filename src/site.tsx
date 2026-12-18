@@ -9,6 +9,7 @@ export interface SiteInfo {
   contentStyle?: string
   uploadImageSizeLimit?: string
   uploadVideoSizeLimit?: string
+  uploadFileSizeLimit?: string
   websocket?: string
   websocketUrl?: string
   smsEnabled: boolean
