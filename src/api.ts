@@ -139,15 +139,18 @@ export function putFile(url: string, file: File, onProgress?: OnProgress): Promi
   })
 }
 
-// 上传图片/视频/头像，type: topic | video | avatar；返回上传后的访问地址（fileUrl）。
+// 上传图片/视频/头像/附件，type: topic | video | avatar | file；返回上传后的访问地址（fileUrl）。
 // 流程和原来的页面一致：POST /api/getUploadUrl 拿到预签名的上传地址 → 浏览器直接 PUT 到存储桶 → 用 fileUrl。
 // maxMB：单个文件大小上限（MB），超过直接提示，不发请求。onProgress：总进度 0 ~ 100（多个文件按个数平均）
-export async function uploadFiles(files: File[], type: 'topic' | 'video' | 'avatar', maxMB?: number, onProgress?: OnProgress): Promise<string[]> {
+export async function uploadFiles(files: File[], type: 'topic' | 'video' | 'avatar' | 'file', maxMB?: number, onProgress?: OnProgress): Promise<string[]> {
   const urls: string[] = []
   for (let i = 0; i < files.length; i++) {
     const file = files[i]
     if (maxMB && file.size > maxMB * 1024 * 1024) throw new ApiError(`文件不能超过 ${maxMB}MB`)
-    const r = await api.post<{ urls: (string | PresignedUpload)[] }>(`/api/getUploadUrl?type=${encodeURIComponent(type)}`)
+    // 附件（file）要带上扩展名和大小：后端保留扩展名、挡掉网页脚本类型、检查大小上限
+    const dot = file.name.lastIndexOf('.')
+    const extra = type === 'file' ? `&ext=${encodeURIComponent(dot > 0 ? file.name.slice(dot + 1) : '')}&size=${file.size}` : ''
+    const r = await api.post<{ urls: (string | PresignedUpload)[] }>(`/api/getUploadUrl?type=${encodeURIComponent(type)}${extra}`)
     // 后端把预签名结果序列化成了 JSON 字符串放在 urls[0]
     const first = r.urls?.[0]
     const info: PresignedUpload = typeof first === 'string' ? JSON.parse(first) : (first as PresignedUpload)

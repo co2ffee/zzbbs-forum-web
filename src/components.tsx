@@ -36,11 +36,49 @@ const mention = (text: string) => text.replace(/(^|[\s>])@([A-Za-z0-9]{2,16})(?=
 // 评论开头的“@某人 ”是回复时自动加的，显示成“回复 某人：”，名字是个人主页链接（蓝色）
 const replyLabel = (text: string) => text.replace(/^@([A-Za-z0-9]{2,16})[ \t]+/, '回复 [$1](/user/$1)：')
 
+// 附件链接：文字以“📎 ”开头（上传附件时自动插入）。存储桶里的文件名是随机的，下载时改回链接文字里的原文件名
+export const ATTACHMENT_MARK = '📎 '
+
+// 文件名放进 markdown 链接文字前，转义会被当成语法的字符
+const escapeMd = (s: string) => s.replace(/[\\`*_[\]()<>#!|~]/g, (c) => `\\${c}`)
+
+export const fmtSize = (n: number) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`)
+
+// 上传附件后插入内容的片段：[📎 原文件名](地址) （大小）
+export const attachmentSnippet = (name: string, size: number, url: string) => `[${ATTACHMENT_MARK}${escapeMd(name)}](${url}) (${fmtSize(size)})`
+
+async function downloadAttachment(a: HTMLAnchorElement) {
+  const name = (a.textContent || '').slice(ATTACHMENT_MARK.length).trim() || 'download'
+  try {
+    const res = await fetch(a.href)
+    if (!res.ok) throw new Error(String(res.status))
+    const blob = await res.blob()
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = name
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 60000)
+  } catch {
+    // 存储桶不允许跨域读取等情况：直接打开文件地址（文件名会是随机的）
+    window.open(a.href, '_blank', 'noopener,noreferrer')
+  }
+}
+
+const onMarkdownClick = (e: React.MouseEvent<HTMLElement>) => {
+  const a = (e.target as HTMLElement).closest('a')
+  if (!a || !(a.textContent || '').startsWith(ATTACHMENT_MARK) || !/^https?:/.test(a.href)) return
+  e.preventDefault()
+  downloadAttachment(a)
+}
+
 export function Markdown({ text, style, comment }: { text: string; style?: string; comment?: boolean }) {
   // style=RICH 的历史内容是 HTML，MD 是 markdown，统一消毒后渲染
   const src = comment ? replyLabel(text || '') : text || ''
   const html = style === 'RICH' ? text : md.render(mention(src))
-  return <Box className="md" sx={{ '& img, & video': { maxWidth: '100%' }, '& pre': { overflow: 'auto', p: 1, bgcolor: 'grey.100' } }}
+  return <Box className="md" onClick={onMarkdownClick} sx={{ '& img, & video': { maxWidth: '100%' }, '& pre': { overflow: 'auto', p: 1, bgcolor: 'grey.100' }, '& a': { wordBreak: 'break-all' } }}
     dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(html, PURIFY_CONFIG) }} />
 }
 
@@ -120,26 +158,33 @@ export function UploadButtons({ onInsert }: { onInsert: (snippet: string) => voi
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState(0)
   const [err, setErr] = useState('')
-  const upload = async (file: File | undefined, type: 'topic' | 'video') => {
+  // 后端没开放附件（旧版本后端没有这个配置，或者设成了 0）就不显示“上传附件”
+  const fileLimit = Number(site.uploadFileSizeLimit) || 0
+  const upload = async (file: File | undefined, type: 'topic' | 'video' | 'file') => {
     if (!file) return
     setErr('')
     setProgress(0)
     setBusy(true)
     try {
-      const limit = Number(type === 'video' ? site.uploadVideoSizeLimit : site.uploadImageSizeLimit) || undefined
+      const limit = type === 'file' ? fileLimit : Number(type === 'video' ? site.uploadVideoSizeLimit : site.uploadImageSizeLimit) || undefined
       const [url] = await uploadFiles([file], type, limit, setProgress)
-      onInsert(type === 'video' ? `<video controls src="${url}"></video>` : `![](${url})`)
+      onInsert(type === 'video' ? `<video controls src="${url}"></video>` : type === 'file' ? attachmentSnippet(file.name, file.size, url) : `![](${url})`)
     } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
   }
   return (
     <Stack spacing={1}>
-      <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+      <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
         <Button component="label" size="small" variant="outlined" disabled={busy}>{t('uploadImage')}
           <input hidden type="file" accept="image/*" onChange={(e) => { upload(e.target.files?.[0], 'topic'); e.target.value = '' }} />
         </Button>
         <Button component="label" size="small" variant="outlined" disabled={busy}>{t('uploadVideo')}
           <input hidden type="file" accept="video/mp4" onChange={(e) => { upload(e.target.files?.[0], 'video'); e.target.value = '' }} />
         </Button>
+        {fileLimit > 0 && (
+          <Button component="label" size="small" variant="outlined" disabled={busy} title={t('uploadFileHint').replace('{n}', String(fileLimit))}>{t('uploadFile')}
+            <input hidden type="file" onChange={(e) => { upload(e.target.files?.[0], 'file'); e.target.value = '' }} />
+          </Button>
+        )}
         {busy && <UploadProgress value={progress} />}
       </Stack>
       {err && <Alert severity="error" onClose={() => setErr('')}>{err}</Alert>}
