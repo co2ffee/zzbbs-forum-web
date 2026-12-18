@@ -1,7 +1,7 @@
 import { ReactNode, useEffect, useState } from 'react'
 import { Link as RouterLink } from 'react-router-dom'
 import {
-  Alert, Avatar, Box, Button, Chip, CircularProgress, LinearProgress, List, ListItem, ListItemAvatar, ListItemText, Pagination, Paper, Stack, Typography,
+  Alert, Avatar, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress, List, ListItem, ListItemAvatar, ListItemText, Pagination, Paper, Stack, Typography,
 } from '@mui/material'
 import MarkdownIt from 'markdown-it'
 import DOMPurify from 'dompurify'
@@ -176,7 +176,70 @@ export function ScoreBoard({ compact = false, refreshKey = 0 }: { compact?: bool
   )
 }
 
-interface CheckinStatus { enabled: boolean; checkedIn: boolean; todayScore?: number | null; streak: number; scoreMin: number; scoreMax: number }
+interface CheckinStatus {
+  enabled: boolean; checkedIn: boolean; todayScore?: number | null; streak: number; scoreMin: number; scoreMax: number
+  // 补签卡（后端新版本才有；没有这些字段时不显示补签入口）
+  cards?: number; cardPrice?: number; makeupDays?: number; missedDays?: string[]
+}
+
+// 补签：用补签卡补最近几天漏掉的签到；卡用积分购买
+function MakeupDialog({ open, st, onClose, onChanged }: {
+  open: boolean; st: CheckinStatus; onClose: () => void; onChanged: (totalScore?: number) => void
+}) {
+  const { t } = useI18n()
+  const [busy, setBusy] = useState('')
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  useEffect(() => { if (open) setMsg(null) }, [open])
+  const cards = st.cards ?? 0
+  const missed = st.missedDays ?? []
+  const run = async (key: string, fn: () => Promise<string>) => {
+    if (busy) return
+    setBusy(key); setMsg(null)
+    try { setMsg({ ok: true, text: await fn() }) } catch (e: any) { setMsg({ ok: false, text: e.message }) } finally { setBusy('') }
+  }
+  const buy = () => run('buy', async () => {
+    const r = await api.post<{ cards: number; totalScore: number }>('/api/checkin/card/buy')
+    onChanged(r.totalScore)
+    return t('cardBought', String(r.cards))
+  })
+  const makeup = (date: string) => run(date, async () => {
+    const r = await api.post<{ score: number; streak: number; totalScore: number }>('/api/checkin/makeup', { date })
+    onChanged(r.totalScore)
+    return t('makeupDone', date, String(r.score))
+  })
+  return (
+    <Dialog open={open} onClose={onClose} fullWidth maxWidth="xs">
+      <DialogTitle>{t('makeupTitle')}</DialogTitle>
+      <DialogContent>
+        <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>{t('makeupHint', String(st.makeupDays ?? 0))}</Typography>
+        <Stack direction="row" spacing={1} sx={{ alignItems: 'center', mb: 2 }}>
+          <Typography sx={{ flex: 1 }}>{t('cardCount', String(cards))}</Typography>
+          {(st.cardPrice ?? 0) > 0 && (
+            <Button size="small" variant="outlined" disabled={!!busy} onClick={buy}>{t('cardBuy', String(st.cardPrice))}</Button>
+          )}
+        </Stack>
+        {missed.length === 0 ? (
+          <Typography color="text.secondary">{t('makeupNone', String(st.makeupDays ?? 0))}</Typography>
+        ) : (
+          <List dense disablePadding>
+            {missed.map((d) => (
+              <ListItem key={d} disableGutters secondaryAction={
+                <Button size="small" variant="contained" disabled={!!busy || cards <= 0} onClick={() => makeup(d)}>
+                  {busy === d ? t('makeupDoing') : t('makeupBtn')}
+                </Button>
+              }>
+                <ListItemText primary={d} secondary={t('weekday' + new Date(d + 'T00:00:00').getDay() as any)} />
+              </ListItem>
+            ))}
+          </List>
+        )}
+        {cards <= 0 && missed.length > 0 && <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>{t('makeupNeedCard')}</Typography>}
+        {msg && <Alert severity={msg.ok ? 'success' : 'error'} sx={{ mt: 1.5 }} onClose={() => setMsg(null)}>{msg.text}</Alert>}
+      </DialogContent>
+      <DialogActions><Button onClick={onClose}>{t('makeupClose')}</Button></DialogActions>
+    </Dialog>
+  )
+}
 
 // 每日签到：每天随机获得积分，范围由后台设置。后端没开启、接口还没上线、请求失败时整块隐藏，不影响首页。
 export function CheckinCard({ onCheckedIn }: { onCheckedIn?: () => void }) {
@@ -185,12 +248,19 @@ export function CheckinCard({ onCheckedIn }: { onCheckedIn?: () => void }) {
   const [st, setSt] = useState<CheckinStatus | null>(null)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [makeupOpen, setMakeupOpen] = useState(false)
 
   useEffect(() => {
     let alive = true
     api.get<CheckinStatus>('/api/checkin/status').then((d) => alive && setSt(d)).catch(() => {})
     return () => { alive = false }
   }, [])
+
+  const refresh = (totalScore?: number) => {
+    if (totalScore !== undefined) updateUser({ score: totalScore })
+    api.get<CheckinStatus>('/api/checkin/status').then(setSt).catch(() => {})
+    onCheckedIn?.()
+  }
 
   if (!st || !st.enabled) return null
 
@@ -224,7 +294,17 @@ export function CheckinCard({ onCheckedIn }: { onCheckedIn?: () => void }) {
       <Button fullWidth variant="contained" disabled={busy || st.checkedIn} onClick={doCheckin}>
         {st.checkedIn ? t('checkedInBtn') : t('checkinBtn')}
       </Button>
+      {(st.makeupDays ?? 0) > 0 && (
+        <Stack direction="row" sx={{ mt: 1, alignItems: 'center', justifyContent: 'space-between' }}>
+          <Typography variant="body2" color="text.secondary">
+            {t('cardCount', String(st.cards ?? 0))}
+            {(st.missedDays?.length ?? 0) > 0 && ` · ${t('missedCount', String(st.missedDays!.length))}`}
+          </Typography>
+          <Button size="small" onClick={() => setMakeupOpen(true)}>{t('makeupTitle')}</Button>
+        </Stack>
+      )}
       {msg && <Alert severity={msg.ok ? 'success' : 'error'} sx={{ mt: 1 }} onClose={() => setMsg(null)}>{msg.text}</Alert>}
+      <MakeupDialog open={makeupOpen} st={st} onClose={() => setMakeupOpen(false)} onChanged={refresh} />
     </Paper>
   )
 }
