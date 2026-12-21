@@ -45,8 +45,10 @@ export default function TopicEdit() {
       <Box component="form" onSubmit={onSubmit}>
         <Stack spacing={2}>
           {err && <Alert severity="error">{err}</Alert>}
-          <TextField label={t('title')} {...register('title', { required: '请输入标题' })} error={!!errors.title} helperText={errors.title?.message} />
-          <TextField label={t('content')} multiline minRows={10} {...register('content')} />
+          <TextField label={t('title')} {...register('title', { required: '请输入标题' })} error={!!errors.title} helperText={errors.title?.message}
+            slotProps={{ inputLabel: { shrink: !!watch('title') || undefined } }} />
+          <TextField label={t('content')} multiline minRows={10} {...register('content')}
+            slotProps={{ inputLabel: { shrink: !!watch('content') || undefined } }} />
           <UploadButtons onInsert={(snippet) => setValue('content', appendSnippet(getValues('content'), snippet))} />
           {!editing && (
             <Autocomplete multiple freeSolo options={allTags} value={tags}
